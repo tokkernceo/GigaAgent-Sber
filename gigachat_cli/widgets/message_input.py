@@ -6,15 +6,11 @@ from textual.widgets import Input, OptionList
 from textual.widgets.option_list import Option
 
 from gigachat_cli.core.command import CommandUtils
-from gigachat_cli.core.file import FileUtils
+from gigachat_cli.core.file import FileUtils, complete_path_argument
 
 
 class MessageInput(Vertical):
-    """Поле ввода + выпадающий список подсказок файлов.
-
-    При вводе !ls, !cat и т.п. под полем показывается список файлов
-    текущей директории чата. Выбор — Enter или клик.
-    """
+    """Поле ввода + выпадающий список подсказок файлов."""
 
     DEFAULT_CSS = """
     MessageInput {
@@ -72,8 +68,6 @@ class MessageInput(Vertical):
         options.add_class("visible")
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
-        # Enter в поле ввода: если открыт список — применяем выбранное,
-        # иначе отдаём событие наверх (ChatScreen).
         options = self.query_one("#completions", OptionList)
         if "visible" in options.classes:
             event.stop()
@@ -89,11 +83,10 @@ class MessageInput(Vertical):
             return
         name = options.get_option_at_index(highlighted).prompt
         text = self.input.value
-        self.input.value = self._files.complete_path_argument(text, str(name))
+        self.input.value = complete_path_argument(text, str(name))
         self.input.cursor_position = len(self.input.value)
         options.remove_class("visible")
 
     def action_escape(self) -> None:
-        """Закрыть список подсказок по Esc."""
         self.query_one("#completions", OptionList).remove_class("visible")
         self.input.focus()
