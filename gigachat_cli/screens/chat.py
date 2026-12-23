@@ -1,14 +1,63 @@
-"""Экран чата: шапка, лог диалога, поле ввода, правки файлов."""
+"""Экран чата: шапка, лог с Markdown, спиннер, копирование."""
+
+from rich.markdown import Markdown
 
 from textual.app import ComposeResult
-from textual.screen import Screen
-from textual.widgets import Input, RichLog, Static
+from textual.containers import Horizontal, Vertical
+from textual.screen import Screen, ModalScreen
+from textual.widgets import Input, RichLog, Static, TextArea
 from textual.binding import Binding
 
 from gigachat_cli.core.file_edit import FileEditError
 from gigachat_cli.core.session import ChatSession
 from gigachat_cli.widgets.file_review import FileReview
 from gigachat_cli.widgets.message_input import MessageInput
+
+try:
+    import pyperclip
+except ImportError:
+    pyperclip = None
+
+
+SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
+
+class AnswerScreen(ModalScreen):
+    """Модальное окно с последним ответом для выделения и копирования."""
+
+    CSS = """
+    AnswerScreen {
+        align: center middle;
+    }
+    #dialog {
+        width: 90%;
+        height: 80%;
+        border: round #5c9ded;
+        background: #1e1e1e;
+        padding: 1 2;
+    }
+    #title {
+        color: #c792ea;
+        text-style: bold;
+    }
+    TextArea {
+        height: 1fr;
+    }
+    """
+
+    BINDINGS = [Binding("escape", "dismiss", "Закрыть")]
+
+    def __init__(self, text: str) -> None:
+        super().__init__()
+        self._text = text
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dialog"):
+            yield Static("Ответ (выделите и Ctrl+C, Esc — закрыть)", id="title")
+            yield TextArea(self._text, read_only=True, id="answer")
+
+    def on_mount(self) -> None:
+        self.query_one("#answer", TextArea).focus()
 
 
 class ChatScreen(Screen):
@@ -24,6 +73,18 @@ class ChatScreen(Screen):
         margin: 0 1;
         padding: 0 1;
         color: #d0d0d0;
+    }
+    #header-title {
+        width: 1fr;
+    }
+    #spinner {
+        width: 2;
+        height: 1;
+        color: #c792ea;
+        display: none;
+    }
+    #spinner.visible {
+        display: block;
     }
     #log {
         height: 1fr;
@@ -41,9 +102,14 @@ class ChatScreen(Screen):
         self.session = ChatSession()
         self._store = store
         self._yolo = yolo
+        self._last_answer = ""
+        self._spinner_timer = None
+        self._spinner_index = 0
 
     def compose(self) -> ComposeResult:
-        yield Static(self._header_text(), id="header")
+        with Horizontal(id="header"):
+            yield Static(self._header_text(), id="header-title")
+            yield Static("", id="spinner")
         yield RichLog(id="log", markup=True, wrap=True)
         yield MessageInput(id="message-input")
 
@@ -54,13 +120,32 @@ class ChatScreen(Screen):
         self.query_one("#log", RichLog).write("[dim]Чат готов. Введите сообщение.[/dim]")
         self.query_one(MessageInput).input.focus()
 
+    def _start_spinner(self) -> None:
+        spinner = self.query_one("#spinner", Static)
+        spinner.add_class("visible")
+        self._spinner_index = 0
+        if self._spinner_timer is None:
+            self._spinner_timer = self.set_interval(0.1, self._tick_spinner)
+
+    def _tick_spinner(self) -> None:
+        spinner = self.query_one("#spinner", Static)
+        spinner.update(SPINNER_FRAMES[self._spinner_index % len(SPINNER_FRAMES)])
+        self._spinner_index += 1
+
+    def _stop_spinner(self) -> None:
+        if self._spinner_timer is not None:
+            self._spinner_timer.stop()
+            self._spinner_timer = None
+        spinner = self.query_one("#spinner", Static)
+        spinner.remove_class("visible")
+        spinner.update("")
+
     def on_input_submitted(self, event: Input.Submitted) -> None:
         text = event.value.strip()
         event.input.value = ""
         if not text:
             return
 
-        # Выход из чата обратно на стартовый экран
         if text in ("/exit", "/quit", "/back"):
             self.app.pop_screen()
             return
@@ -68,14 +153,46 @@ class ChatScreen(Screen):
         log = self.query_one("#log", RichLog)
         log.write(f"[bold cyan]› {text}[/bold cyan]")
 
+        if text == "/copy":
+            self._copy_last()
+            return
+
+        if text == "/answer":
+            self._show_answer_area()
+            return
+
         if text.startswith("/edit"):
+            self._start_spinner()
             self.session.start(lambda: self._handle_edit(text))
             return
         if text.startswith("/fix"):
+            self._start_spinner()
             self.session.start(lambda: self._handle_fix(text))
             return
 
+        self._start_spinner()
         self.session.start(lambda: self._handle(text))
+
+    def _copy_last(self) -> None:
+        log = self.query_one("#log", RichLog)
+        if not self._last_answer:
+            log.write("[yellow]Нечего копировать.[/yellow]")
+        elif pyperclip is None:
+            log.write("[red]pyperclip не установлен. Выполните: pip install pyperclip[/red]")
+        else:
+            try:
+                pyperclip.copy(self._last_answer)
+                log.write("[green]Последний ответ скопирован в буфер обмена.[/green]")
+            except Exception as error:
+                log.write(f"[red]Не удалось скопировать: {error}[/red]")
+        self.query_one(MessageInput).input.focus()
+
+    def _show_answer_area(self) -> None:
+        if not self._last_answer:
+            self.query_one("#log", RichLog).write("[yellow]Нет ответа для показа.[/yellow]")
+            self.query_one(MessageInput).input.focus()
+            return
+        self.app.push_screen(AnswerScreen(self._last_answer))
 
     async def _handle(self, text: str) -> None:
         log = self.query_one("#log", RichLog)
@@ -85,26 +202,38 @@ class ChatScreen(Screen):
                 ok, out, code = await self.session.execute_command(cmd)
                 log.write(f"[dim]{out}[/dim]")
                 return
+
+            buffer = []
             async for chunk in self.session.answer(text):
                 if chunk.content:
-                    log.write(chunk.content)
+                    buffer.append(chunk.content)
                 if chunk.error:
+                    if buffer:
+                        answer = "".join(buffer)
+                        self._last_answer = answer
+                        log.write(Markdown(answer))
+                        buffer.clear()
                     log.write(f"[red]{chunk.error}[/red]")
                 if chunk.is_final:
                     break
+            if buffer:
+                answer = "".join(buffer)
+                self._last_answer = answer
+                log.write(Markdown(answer))
         except FileEditError as error:
             log.write(f"[red]{error}[/red]")
         except Exception as error:
             log.write(f"[red]Ошибка: {error}[/red]")
         finally:
+            self._stop_spinner()
             self.query_one(MessageInput).input.focus()
 
     async def _handle_edit(self, text: str) -> None:
-        """Обработать /edit <путь> <задание>."""
         log = self.query_one("#log", RichLog)
         parts = text.split(maxsplit=2)
         if len(parts) < 3:
             log.write("[yellow]Использование: /edit <путь> <задание>[/yellow]")
+            self._stop_spinner()
             self.query_one(MessageInput).input.focus()
             return
 
@@ -114,10 +243,12 @@ class ChatScreen(Screen):
             edit = await self.session.propose_edit(snapshot, instruction)
         except FileEditError as error:
             log.write(f"[red]{error}[/red]")
+            self._stop_spinner()
             self.query_one(MessageInput).input.focus()
             return
 
         diff = edit.diff()
+        self._stop_spinner()
         if not diff:
             log.write("[dim]Изменений нет.[/dim]")
             self.query_one(MessageInput).input.focus()
@@ -127,7 +258,7 @@ class ChatScreen(Screen):
         if approved:
             try:
                 self.session.apply_edit(edit)
-                log.write(f"[green]Файл {path} изменён. Откат: /fix или повторный /edit.[/green]")
+                log.write(f"[green]Файл {path} изменён.[/green]")
             except FileEditError as error:
                 log.write(f"[red]{error}[/red]")
         else:
@@ -135,22 +266,21 @@ class ChatScreen(Screen):
         self.query_one(MessageInput).input.focus()
 
     async def _handle_fix(self, text: str) -> None:
-        """Обработать /fix: запустить проверку и предложить откат при ошибке."""
         log = self.query_one("#log", RichLog)
-        ok, out, code = await self.session.run_check()
-        log.write(f"[dim]{out}[/dim]")
-        if ok:
-            log.write("[green]Проверка пройдена.[/green]")
-            self.query_one(MessageInput).input.focus()
-            return
-
-        log.write("[yellow]Проверка не пройдена, предлагаю откат последней правки.[/yellow]")
         try:
-            undo = self.session.undo_edit()
-        except FileEditError:
-            log.write("[dim]Нет активной правки для отката. Укажите файл через /edit.[/dim]")
-            self.query_one(MessageInput).input.focus()
-            return
+            ok, out, code = await self.session.run_check()
+            log.write(f"[dim]{out}[/dim]")
+            if ok:
+                log.write("[green]Проверка пройдена.[/green]")
+                return
+            log.write("[yellow]Проверка не пройдена, предлагаю откат.[/yellow]")
+            try:
+                undo = self.session.undo_edit()
+            except FileEditError:
+                log.write("[dim]Нет активной правки для отката.[/dim]")
+                return
+        finally:
+            self._stop_spinner()
 
         approved = await self.app.push_screen_wait(FileReview(undo.diff(), "Откат последней правки"))
         if approved:
@@ -170,7 +300,6 @@ class ChatScreen(Screen):
             self.app.exit()
 
     def action_back(self) -> None:
-        """Вернуться на стартовый экран."""
         if self.session.busy:
             self.session.cancel()
         self.app.pop_screen()
