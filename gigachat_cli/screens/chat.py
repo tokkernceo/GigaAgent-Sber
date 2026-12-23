@@ -106,6 +106,8 @@ class ChatScreen(Screen):
         self._last_answer = ""
         self._spinner_timer = None
         self._spinner_index = 0
+        self._pending_edit = None
+        self._pending_undo = None
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="header"):
@@ -212,6 +214,7 @@ class ChatScreen(Screen):
             if is_cmd:
                 ok, out, code = await self.session.execute_command(cmd)
                 log.write(f"[dim]{out}[/dim]")
+                self._update_header()
                 return
 
             buffer = []
@@ -265,11 +268,20 @@ class ChatScreen(Screen):
             self.query_one(MessageInput).input.focus()
             return
 
-        approved = await self.app.push_screen_wait(FileReview(diff, f"Правка {path}"))
-        if approved:
+        self._pending_edit = edit
+        self.app.push_screen(
+            FileReview(diff, f"Правка {path}"),
+            callback=self._on_edit_review,
+        )
+
+    def _on_edit_review(self, approved: bool | None) -> None:
+        log = self.query_one("#log", RichLog)
+        edit = self._pending_edit
+        self._pending_edit = None
+        if approved and edit is not None:
             try:
                 self.session.apply_edit(edit)
-                log.write(f"[green]Файл {path} изменён.[/green]")
+                log.write("[green]Правка применена.[/green]")
             except FileEditError as error:
                 log.write(f"[red]{error}[/red]")
         else:
@@ -278,6 +290,7 @@ class ChatScreen(Screen):
 
     async def _handle_fix(self, text: str) -> None:
         log = self.query_one("#log", RichLog)
+        undo = None
         try:
             ok, out, code = await self.session.run_check()
             log.write(f"[dim]{out}[/dim]")
@@ -293,8 +306,17 @@ class ChatScreen(Screen):
         finally:
             self._stop_spinner()
 
-        approved = await self.app.push_screen_wait(FileReview(undo.diff(), "Откат последней правки"))
-        if approved:
+        self._pending_undo = undo
+        self.app.push_screen(
+            FileReview(undo.diff(), "Откат последней правки"),
+            callback=self._on_undo_review,
+        )
+
+    def _on_undo_review(self, approved: bool | None) -> None:
+        log = self.query_one("#log", RichLog)
+        undo = self._pending_undo
+        self._pending_undo = None
+        if approved and undo is not None:
             try:
                 self.session.apply_edit(undo, previous_undo=undo)
                 log.write("[green]Откат применён.[/green]")

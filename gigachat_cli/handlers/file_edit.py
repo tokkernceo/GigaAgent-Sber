@@ -7,12 +7,10 @@ from pathlib import PureWindowsPath
 from string import punctuation
 from typing import TYPE_CHECKING
 
-from gigachat_cli.widgets.message_input import MessageInput
-
-from gigachat_cli.widgets.file_review import FileReview
 from gigachat_cli.core.command import CommandArgument, split_command_arguments
 from gigachat_cli.core.file_edit import FileEdit, FileEditError, FileSnapshot
 from gigachat_cli.core.intent import is_read_only_request
+from gigachat_cli.widgets.file_review import FileReview
 
 if TYPE_CHECKING:
     from gigachat_cli.screens.chat import ChatScreen
@@ -115,17 +113,22 @@ class FileEditHandler:
             return paths, text
         return None
 
-    async def handle(self, user_text: str, input_field: MessageInput, screen: "ChatScreen") -> bool:
+    async def handle(self, user_text: str, input_field, screen: "ChatScreen") -> bool:
         """Подготовить правку или показать обратное изменение."""
         command = user_text.split(maxsplit=1)[0]
         request = self._natural_request(user_text)
         if command not in {"/edit", "/undo", "/fix"} and request is None:
             return False
 
-        input_field.text = ""
+        if hasattr(input_field, "text"):
+            input_field.text = ""
+        elif hasattr(input_field, "value"):
+            input_field.value = ""
+
         undo = command == "/undo"
         check = command == "/fix"
         heading = ""
+
         try:
             if undo:
                 if user_text != "/undo":
@@ -140,12 +143,13 @@ class FileEditHandler:
                     paths, instruction = request
                     if len(paths) != 1:
                         self._pending_instruction = instruction
-                        screen.update_chat_display(
+                        screen.query_one("#log").write(
                             "Какой файл нужно изменить? Ответьте одним путём, например `test.txt`. "
                             "Путь с пробелами или без расширения заключите в кавычки."
                         )
                         return True
                     path = next(iter(paths))
+
                 snapshot = screen.session.snapshot(path)
                 name = _escape_markdown(snapshot.relative_path.as_posix())
                 heading = f"**Вы:** {_escape_markdown(instruction)}\n\n"
@@ -154,28 +158,42 @@ class FileEditHandler:
 
             diff = edit.diff()
             if not diff:
-                screen.update_chat_display("Содержимое файла не изменилось.")
+                screen.query_one("#log").write("Содержимое файла не изменилось.")
                 return True
         except (FileEditError, OSError) as error:
             message = f"**Ошибка:** {_escape_markdown(str(error))}"
-            previous = screen.current_exchange
-            screen.update_chat_display(f"{previous}\n\n{message}" if previous else message)
+            screen.query_one("#log").write(f"[red]{message}[/red]")
             return True
 
         path = edit.before.root / edit.before.relative_path
         if undo:
-            screen.update_chat_display("**Предлагаемый откат**")
-        approved = await screen.review_file(FileReview(path, diff, undo=undo))
-        self._finish_review(screen, edit, undo, approved, heading)
+            screen.query_one("#log").write("**Предлагаемый откат**")
+
+        self._review_with_callback(screen, edit, undo, heading)
         return True
 
+    def _review_with_callback(self, screen: "ChatScreen", edit: FileEdit, undo: bool, heading: str) -> None:
+        """Показать FileReview и применить решение через callback."""
+        diff = edit.diff()
+        target = edit.before.root / edit.before.relative_path
+
+        def callback(approved: bool | None) -> None:
+            self._finish_review(screen, edit, undo, bool(approved), heading)
+
+        screen.app.push_screen(
+            FileReview(target, diff, undo=undo),
+            callback=callback,
+        )
+
     async def _edit_file(
-        self, screen: "ChatScreen", initial: FileSnapshot, name: str, instruction: str, heading: str, *,
-        check: bool, explicit: bool,
+    self, screen: "ChatScreen", initial: FileSnapshot, name: str, instruction: str, heading: str, *,
+    check: bool, explicit: bool,
     ) -> None:
         """Предложить правку и при необходимости повторить её после сбоя pytest."""
         attempt_instruction = instruction
         previous_undo = None
+        log = screen.query_one("#log")
+
         for attempt in range(2 if check else 1):
             snapshot = initial
             if attempt:
@@ -183,44 +201,66 @@ class FileEditHandler:
                 expected = previous_undo.before if previous_undo is not None else initial
                 if snapshot != expected:
                     raise FileEditError("Файл изменился между попытками /fix.")
+
             target = snapshot.root / snapshot.relative_path
-            screen.update_chat_display(f"{heading}**Правка файла:** {name}")
-            screen.set_operation_status("Подготовка правки")
-            edit = await screen.session.propose_edit(snapshot, attempt_instruction)
+            log.write(f"{heading}**Правка файла:** {name}")
+
+            try:
+                edit = await screen.session.propose_edit(snapshot, attempt_instruction)
+            except OSError as error:
+                log.write(f"[red]Ошибка при подготовке правки: {error}[/red]")
+                return
+            except FileEditError as error:
+                log.write(f"[red]{error}[/red]")
+                return
+
             diff = edit.diff()
             if not diff and not check:
-                screen.update_chat_display(f"{heading}Содержимое файла не изменилось.")
+                log.write(f"{heading}Содержимое файла не изменилось.")
                 return
 
             automatic = (
-                screen.yolo and explicit and edit.after is not None
+                screen._yolo and explicit and edit.after is not None
                 and target.is_relative_to(screen.session.project_root)
                 and screen.session.directory.resolve().is_relative_to(screen.session.project_root)
             )
             if diff and not automatic:
                 if check:
-                    screen.update_chat_display(f"{heading}**Правка файла:** {name}\n\nПосле записи: `pytest -q`.")
-                if not await screen.review_file(FileReview(target, diff, undo=False)):
-                    screen.update_chat_display(f"{heading}Изменение файла **{name}** отклонено.")
+                    log.write(f"{heading}**Правка файла:** {name}\n\nПосле записи: `pytest -q`.")
+                approved = await self._ask_review(screen, edit, undo=False)
+                if not approved:
+                    log.write(f"{heading}Изменение файла **{name}** отклонено.")
                     return
+
             if diff:
-                screen.session.apply_edit(edit, previous_undo=previous_undo)
+                try:
+                    screen.session.apply_edit(edit, previous_undo=previous_undo)
+                except OSError as error:
+                    log.write(f"[red]Ошибка записи файла: {error}[/red]")
+                    return
                 if check:
                     previous_undo = screen.session.undo_edit()
-            result = (f"Изменение файла **{name}** применено. /undo — откатить."
-                      if diff else "Содержимое файла не изменилось.")
-            screen.update_chat_display(heading + result)
+
+            result = (
+                f"Изменение файла **{name}** применено. /undo — откатить."
+                if diff else "Содержимое файла не изменилось."
+            )
+            log.write(heading + result)
             if not check:
                 return
 
-            screen.set_operation_status("Проверка pytest")
-            success, output, code = await screen.session.run_check()
+            try:
+                success, output, code = await screen.session.run_check()
+            except OSError as error:
+                log.write(f"[red]Ошибка запуска pytest: {error}[/red]")
+                return
+
             key = os.getenv("GIGACHAT_API_KEY")
             if key:
                 output = output.replace(key, "[скрыто]")
             block = _escape_markdown(output)
             heading += f"{result}\n\n**pytest:** код {code}.\n\n{block}\n\n"
-            screen.update_chat_display(heading.rstrip())
+            log.write(heading.rstrip())
             if success or code != 1 or attempt == 1:
                 return
             attempt_instruction = (
@@ -228,10 +268,29 @@ class FileEditHandler:
                 f"Исправь причину, если она относится к этому файлу. Pytest завершился с кодом 1."
             )
 
+    async def _ask_review(self, screen: "ChatScreen", edit: FileEdit, *, undo: bool) -> bool:
+        """Показать FileReview и вернуть результат через событие."""
+        target = edit.before.root / edit.before.relative_path
+        diff = edit.diff()
+        result_holder: dict[str, bool] = {}
+
+        def callback(approved: bool | None) -> None:
+            result_holder["approved"] = bool(approved)
+
+        screen.app.push_screen(
+            FileReview(target, diff, undo=undo),
+            callback=callback,
+        )
+        # Ждём, пока callback не выставит результат.
+        while "approved" not in result_holder:
+            await __import__("asyncio").sleep(0.05)
+        return result_holder["approved"]
+
     def _finish_review(
         self, screen: "ChatScreen", edit: FileEdit, undo: bool, approved: bool, heading: str
     ) -> None:
         """Применить подтверждённый вариант и сообщить результат в чате."""
+        log = screen.query_one("#log")
         name = _escape_markdown(edit.before.relative_path.as_posix())
         if not approved:
             result = f"Изменение файла **{name}** отклонено."
@@ -243,4 +302,4 @@ class FileEditHandler:
             else:
                 verb = "отменено" if undo else "применено. /undo — откатить"
                 result = f"Изменение файла **{name}** {verb}."
-        screen.update_chat_display(heading + result)
+        log.write(heading + result)

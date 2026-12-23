@@ -4,6 +4,12 @@ import os
 import sys
 from pathlib import Path
 from typing import List, Optional
+# import asyncio
+
+
+
+# if sys.platform.startswith("win"):
+#     asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
 
 # Автоподстановка сертификата Минцифры из папки certs/ рядом с пакетом.
 # Путь вычисляется относительно файла, поэтому не зависит от машины и cwd.

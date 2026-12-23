@@ -93,7 +93,11 @@ async def prepare_file_edit(snapshot: FileSnapshot, content: str) -> "FileEdit":
         raise PythonSyntaxError(f"Ошибка синтаксиса Python{location}: {error.msg}.") from error
 
     if snapshot.data is None and data:
-        return snapshot.propose(await _format_python(snapshot, data))
+        try:
+            return snapshot.propose(await _format_python(snapshot, data))
+        except OSError as error:
+            # ruff недоступен или дескриптор невалиден на Windows — не валим правку
+            raise FileEditError(f"Не удалось отформатировать файл: {error}") from error
     return edit
 
 

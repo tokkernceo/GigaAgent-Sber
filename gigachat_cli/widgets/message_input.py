@@ -69,7 +69,8 @@ class MessageInput(Vertical):
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         options = self.query_one("#completions", OptionList)
-        if "visible" in options.classes:
+        # Enter перехватываем только когда реально открыт список подсказок для файловой команды
+        if "visible" in options.classes and self._files.should_show_files(self.input.value):
             event.stop()
             self._apply_selected()
 
