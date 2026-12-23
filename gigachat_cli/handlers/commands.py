@@ -1,9 +1,7 @@
 """Команды оболочки: /help, /setup, /model, /clear, /sessions, /chat, /exit."""
 
-import os
 from typing import TYPE_CHECKING
 
-from gigachat_cli.core.config import Config
 from gigachat_cli.core.model import chat_manager
 
 if TYPE_CHECKING:

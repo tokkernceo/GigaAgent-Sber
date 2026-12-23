@@ -1,9 +1,8 @@
 """Стартовый экран: лого, панель, оболочка команд и ввод токена."""
 
-from pathlib import Path
+import os
 import uuid
 
-import os
 from textual.app import ComposeResult
 from textual.screen import Screen
 from textual.widgets import Input, RichLog
@@ -12,6 +11,14 @@ from textual.binding import Binding
 from gigachat_cli.core.config import Config
 from gigachat_cli.handlers.commands import handle_command
 from gigachat_cli.widgets.welcome_panel import WelcomePanel
+
+
+MODELS = [
+    "GigaChat-2",
+    "GigaChat-2-Pro",
+    "GigaChat-2-Max",
+    "GigaChat-3-Ultra",
+]
 
 
 class WelcomeScreen(Screen):
@@ -97,6 +104,10 @@ class WelcomeScreen(Screen):
         """Показать поле для ввода токена (ввод скрыт)."""
         log = self.query_one("#log", RichLog)
         log.write("[yellow]Введите Authorization Key (ввод скрыт):[/yellow]")
+        try:
+            self.query_one("#token", Input).remove()
+        except Exception:
+            pass
         token_input = Input(password=True, placeholder="Authorization Key...", id="token")
         self.mount(token_input, before="#prompt")
         token_input.focus()
@@ -119,23 +130,35 @@ class WelcomeScreen(Screen):
         self.query_one("#prompt", Input).focus()
 
     def ask_model(self) -> None:
-        """Показать поле для ввода модели."""
+        """Показать меню выбора модели."""
         log = self.query_one("#log", RichLog)
-        log.write(f"[yellow]Текущая модель: {self.model}. Введите новую (например, GigaChat-2-Pro):[/yellow]")
-        model_input = Input(placeholder="GigaChat-2-Pro", id="model")
+        log.write("[yellow]Выберите модель (введите цифру) или введите название вручную:[/yellow]")
+        for i, name in enumerate(MODELS, 1):
+            log.write(f"  [cyan]{i}[/cyan]. {name}")
+        try:
+            self.query_one("#model", Input).remove()
+        except Exception:
+            pass
+        model_input = Input(placeholder="1-4 или название", id="model")
         self.mount(model_input, before="#prompt")
         model_input.focus()
 
-    def _finish_model(self, model: str) -> None:
+    def _finish_model(self, value: str) -> None:
         log = self.query_one("#log", RichLog)
         try:
             self.query_one("#model", Input).remove()
         except Exception:
             pass
-        if not model:
+        if not value:
             log.write("[red]Модель не изменена.[/red]")
             self.query_one("#prompt", Input).focus()
             return
+
+        if value.isdigit() and 1 <= int(value) <= len(MODELS):
+            model = MODELS[int(value) - 1]
+        else:
+            model = value
+
         Config().set_model(model)
         self.model = model
         self.refresh_panel()

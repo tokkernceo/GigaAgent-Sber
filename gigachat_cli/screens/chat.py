@@ -1,4 +1,4 @@
-"""Экран чата: шапка, лог с Markdown, спиннер, копирование."""
+"""Экран чата: шапка, лог с Markdown, спиннер, копирование, токены."""
 
 from rich.markdown import Markdown
 
@@ -10,6 +10,7 @@ from textual.binding import Binding
 
 from gigachat_cli.core.file_edit import FileEditError
 from gigachat_cli.core.session import ChatSession
+from gigachat_cli.core.usage import count_tokens, format_balance, get_balance
 from gigachat_cli.widgets.file_review import FileReview
 from gigachat_cli.widgets.message_input import MessageInput
 
@@ -113,10 +114,18 @@ class ChatScreen(Screen):
         yield RichLog(id="log", markup=True, wrap=True)
         yield MessageInput(id="message-input")
 
-    def _header_text(self) -> str:
-        return f"GigaChat CLI  ·  Модель: {self.session.get_model()}  ·  {self.session.directory}"
+    def _header_text(self, tokens: int | None = None) -> str:
+        base = f"GigaChat CLI  ·  Модель: {self.session.get_model()}  ·  {self.session.directory}"
+        if tokens is not None:
+            base += f"  ·  Токенов: {tokens}"
+        base += format_balance(get_balance())
+        return base
+
+    def _update_header(self, tokens: int | None = None) -> None:
+        self.query_one("#header-title", Static).update(self._header_text(tokens))
 
     def on_mount(self) -> None:
+        self._update_header()
         self.query_one("#log", RichLog).write("[dim]Чат готов. Введите сообщение.[/dim]")
         self.query_one(MessageInput).input.focus()
 
@@ -170,6 +179,8 @@ class ChatScreen(Screen):
             self.session.start(lambda: self._handle_fix(text))
             return
 
+        tokens = count_tokens(text)
+        self._update_header(tokens)
         self._start_spinner()
         self.session.start(lambda: self._handle(text))
 
