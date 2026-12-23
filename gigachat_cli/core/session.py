@@ -13,6 +13,8 @@ from gigachat_cli.core.command import CommandUtils
 from gigachat_cli.core.model import StreamChunk, chat_manager, get_answer_stream
 from gigachat_cli.core.file import FileUtils
 from gigachat_cli.core.file_edit import FileEdit, FileEditError, FileSnapshot, read_snapshot
+from gigachat_cli.core.skills import SkillStore
+
 
 
 class ChatSession:
@@ -25,6 +27,7 @@ class ChatSession:
         self.completion = FileUtils(self._commands)
         self._undo: FileEdit | None = None
         self.task: asyncio.Task[None] | None = None
+        self.skills = SkillStore()
 
     @property
     def directory(self) -> Path:
@@ -111,3 +114,10 @@ class ChatSession:
             self._undo = FileEdit(inverse.before, previous_undo.after)
         else:
             self._undo = inverse
+
+    def answer_with_skills(self, prompt: str):
+        """Вернуть генератор ответа с учётом включённых скиллов."""
+        instruction = self.skills.active_instruction()
+        if instruction:
+            prompt = f"{prompt}\n\n[Скиллы:]\n{instruction}"
+        return self.answer(prompt)

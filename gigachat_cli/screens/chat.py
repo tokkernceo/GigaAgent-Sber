@@ -1,4 +1,4 @@
-"""Экран чата: шапка, лог с Markdown, спиннер, копирование, токены."""
+"""Экран чата: шапка, лог с Markdown, спиннер, копирование, токены, скиллы."""
 
 from rich.markdown import Markdown
 
@@ -106,8 +106,6 @@ class ChatScreen(Screen):
         self._last_answer = ""
         self._spinner_timer = None
         self._spinner_index = 0
-        self._pending_edit = None
-        self._pending_undo = None
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="header"):
@@ -170,6 +168,42 @@ class ChatScreen(Screen):
 
         if text == "/answer":
             self._show_answer_area()
+            return
+
+        if text.startswith("/use "):
+            name = text[5:].strip()
+            skill = self.session.skills.get(name)
+            if skill:
+                self.session.skills.set_enabled(name, True)
+                log.write(f"[green]Скилл '{name}' включён для этого чата.[/green]")
+            else:
+                log.write(f"[red]Скилл '{name}' не найден.[/red]")
+            self.query_one(MessageInput).input.focus()
+            return
+
+        if text == "/skills":
+            skills = self.session.skills.list()
+            if not skills:
+                log.write("[dim]Скиллов нет.[/dim]")
+            else:
+                for s in skills:
+                    mark = "●" if s.enabled else "○"
+                    log.write(f"[cyan]{mark}[/cyan] {s.name} — {s.description}")
+            self.query_one(MessageInput).input.focus()
+            return
+
+        if text.startswith("/skill on "):
+            name = text[10:].strip()
+            ok = self.session.skills.set_enabled(name, True)
+            log.write(f"[green]Скилл '{name}' включён.[/green]" if ok else f"[red]Скилл '{name}' не найден.[/red]")
+            self.query_one(MessageInput).input.focus()
+            return
+
+        if text.startswith("/skill off "):
+            name = text[11:].strip()
+            ok = self.session.skills.set_enabled(name, False)
+            log.write(f"[yellow]Скилл '{name}' выключен.[/yellow]" if ok else f"[red]Скилл '{name}' не найден.[/red]")
+            self.query_one(MessageInput).input.focus()
             return
 
         if text.startswith("/edit"):
@@ -260,6 +294,11 @@ class ChatScreen(Screen):
             self._stop_spinner()
             self.query_one(MessageInput).input.focus()
             return
+        except OSError as error:
+            log.write(f"[red]Ошибка: {error}[/red]")
+            self._stop_spinner()
+            self.query_one(MessageInput).input.focus()
+            return
 
         diff = edit.diff()
         self._stop_spinner()
@@ -284,6 +323,8 @@ class ChatScreen(Screen):
                 log.write("[green]Правка применена.[/green]")
             except FileEditError as error:
                 log.write(f"[red]{error}[/red]")
+            except OSError as error:
+                log.write(f"[red]Ошибка записи: {error}[/red]")
         else:
             log.write("[dim]Правка отклонена.[/dim]")
         self.query_one(MessageInput).input.focus()
