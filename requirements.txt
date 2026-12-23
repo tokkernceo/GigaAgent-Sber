@@ -1,2 +1,6 @@
 textual 
-rich
+rich 
+langchain-core 
+langchain-gigachat 
+pydantic 
+ruff
