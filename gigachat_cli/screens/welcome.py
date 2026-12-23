@@ -67,10 +67,8 @@ class WelcomeScreen(Screen):
         self.query_one("#prompt", Input).focus()
 
     def refresh_panel(self) -> None:
-        """Перерисовать панель с актуальной моделью."""
-        old = self.query_one(WelcomePanel)
-        old.remove()
-        self.mount(WelcomePanel(self.model, self.session_id), before="#log")
+        """Обновить панель с актуальной моделью."""
+        self.query_one(WelcomePanel).update_info(self.model, self.session_id)
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         if event.input.id == "token":

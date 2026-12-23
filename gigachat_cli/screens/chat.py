@@ -31,7 +31,10 @@ class ChatScreen(Screen):
     }
     """
 
-    BINDINGS = [Binding("ctrl+c", "cancel_or_quit", "Cancel/Quit", priority=True)]
+    BINDINGS = [
+        Binding("ctrl+c", "cancel_or_quit", "Cancel/Quit", priority=True),
+        Binding("escape", "back", "Назад", priority=True),
+    ]
 
     def __init__(self, *, store=None, yolo: bool = False) -> None:
         super().__init__()
@@ -56,6 +59,12 @@ class ChatScreen(Screen):
         event.input.value = ""
         if not text:
             return
+
+        # Выход из чата обратно на стартовый экран
+        if text in ("/exit", "/quit", "/back"):
+            self.app.pop_screen()
+            return
+
         log = self.query_one("#log", RichLog)
         log.write(f"[bold cyan]› {text}[/bold cyan]")
 
@@ -159,3 +168,9 @@ class ChatScreen(Screen):
             self.session.cancel()
         else:
             self.app.exit()
+
+    def action_back(self) -> None:
+        """Вернуться на стартовый экран."""
+        if self.session.busy:
+            self.session.cancel()
+        self.app.pop_screen()

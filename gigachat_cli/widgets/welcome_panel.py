@@ -42,3 +42,10 @@ class WelcomePanel(Horizontal):
             f"Сессия:     {self._session_id[:38]}\n"
             f"Модель:     {self._model}"
         )
+
+    def update_info(self, model: str, session_id: str | None = None) -> None:
+        """Обновить текст панели без пересоздания виджета."""
+        self._model = model
+        if session_id is not None:
+            self._session_id = session_id
+        self.query_one("#welcome-text", Static).update(self._info_text())
