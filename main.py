@@ -1,8 +1,7 @@
 from textual.app import App, ComposeResult
-from textual.containers import Vertical, Horizontal
+from textual.containers import Horizontal
 from textual.widgets import Static, Input, RichLog
 from textual.binding import Binding
-from textual.reactive import reactive
 from pathlib import Path
 import uuid
 
@@ -23,20 +22,22 @@ MODEL = "not set"
 SESSION_ID = str(uuid.uuid4())
 
 
-class WelcomePanel(Static):
-    """Приветственная панель"""
+class WelcomePanel(Horizontal):
+    """Панель: лого слева, приветствие справа, общая рамка."""
 
-    def render(self) -> str:
+    def compose(self) -> ComposeResult:
+        yield Static(LOGO, id="logo-in-panel")
+        yield Static(self._info_text(), id="welcome-text")
+
+    def _info_text(self) -> str:
         cwd = Path.cwd()
         return (
-            "╭──────────────────────────────────────────────────────╮\n"
-            "│     Привет, Вы GigaChat CLI                          │\n"
-            "│     Отправьте /help для получения инфомрации         │\n"
-            "│                                                      │\n"
-           f"│  Директория: {str(cwd)[:40]:<40}│\n"
-           f"│  Сессия:     {SESSION_ID[:40]:<40}│\n"
-           f"│  Модель:     {MODEL:<40}│\n"
-            "╰──────────────────────────────────────────────────────╯"
+            "Привет, Вы GigaChat CLI\n"
+            "Отправьте /help для получения информации\n"
+            "\n"
+            f"Директория: {str(cwd)[:38]}\n"
+            f"Сессия:     {SESSION_ID[:38]}\n"
+            f"Модель:     {MODEL}"
         )
 
 
@@ -45,15 +46,20 @@ class GigaChatCLI(App):
     Screen {
         background: #1e1e1e;
     }
-    #logo {
-        color: #c792ea;
-        padding: 0 1;
-    }
-    #welcome {
+    WelcomePanel {
         border: round #5c9ded;
         padding: 0 1;
         margin: 0 1;
+        height: auto;
         color: #d0d0d0;
+    }
+    #logo-in-panel {
+        color: #c792ea;
+        width: auto;
+        margin-right: 2;
+    }
+    #welcome-text {
+        width: 1fr;
     }
     #log {
         height: 1fr;
@@ -70,7 +76,6 @@ class GigaChatCLI(App):
     ]
 
     def compose(self) -> ComposeResult:
-        yield Static(LOGO, id="logo")
         yield WelcomePanel(id="welcome")
         yield RichLog(id="log", markup=True, wrap=True)
         yield Input(placeholder="Введите команду (/help, /setup, /exit)...", id="prompt")
@@ -90,7 +95,7 @@ class GigaChatCLI(App):
             return
 
         log = self.query_one("#log", RichLog)
-        log.write(f"[bold cyan]› {cmd}[/bold cyan]")
+        log.write(f"[bold cyan]›› {cmd}[/bold cyan]")
 
         if cmd in ("/exit", "/quit"):
             self.exit()
